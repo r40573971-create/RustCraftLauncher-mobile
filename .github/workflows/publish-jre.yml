@@ -1,0 +1,131 @@
+name: Inspect and publish JRE
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID of the build run (leave empty to use the latest run of build.yml)"
+        required: false
+        default: ""
+      artifact:
+        description: "Artifact name, for example jdk8-aarch64"
+        required: true
+        default: "jdk8-aarch64"
+      release_tag:
+        description: "Release tag to create (leave empty to only inspect, nothing is published)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve run id
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -eu
+          if [ -n "$INPUT_RUN_ID" ]; then
+            RUN_ID="$INPUT_RUN_ID"
+          else
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+          fi
+          echo "Using run id: $RUN_ID"
+          echo "id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: artifact
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+
+      - name: Inspect
+        id: inspect
+        run: |
+          set -eu
+          echo "Files in the artifact:"
+          find artifact -type f | sort
+
+          ARCHIVE=$(find artifact -type f \( -name '*.tar.xz' -o -name '*.txz' -o -name '*.tar.gz' -o -name '*.tgz' -o -name '*.zip' \) | sort | head -n 1)
+
+          {
+            echo "### Artifact: ${{ inputs.artifact }}"
+            echo
+            echo "Files:"
+            echo '```'
+            find artifact -type f | sort | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -z "$ARCHIVE" ]; then
+            echo "No archive (tar.xz, tar.gz, zip) found inside the artifact."
+            echo "No archive found inside the artifact. See the file list above." >> "$GITHUB_STEP_SUMMARY"
+            echo "archive=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          SIZE=$(stat -c %s "$ARCHIVE")
+          HASH=$(sha256sum "$ARCHIVE" | cut -d' ' -f1)
+          NAME=$(basename "$ARCHIVE")
+
+          case "$ARCHIVE" in
+            *.zip) LIST=$(unzip -Z1 "$ARCHIVE") ;;
+            *) LIST=$(tar -tf "$ARCHIVE") ;;
+          esac
+
+          HAS_JAVA=$(printf '%s\n' "$LIST" | grep -cE '(^|/)bin/java$' || true)
+
+          echo "archive: $NAME"
+          echo "size:    $SIZE bytes"
+          echo "sha256:  $HASH"
+          echo "bin/java entries: $HAS_JAVA"
+
+          {
+            echo
+            echo "### Archive"
+            echo "- file: \`$NAME\`"
+            echo "- size: $SIZE bytes"
+            echo "- sha256: \`$HASH\`"
+            echo "- entries named bin/java: $HAS_JAVA"
+            echo
+            echo "First entries:"
+            echo '```'
+            printf '%s\n' "$LIST" | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        if: ${{ inputs.release_tag != '' && steps.inspect.outputs.archive != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          ARCHIVE: ${{ steps.inspect.outputs.archive }}
+          HASH: ${{ steps.inspect.outputs.sha256 }}
+          NAME: ${{ steps.inspect.outputs.name }}
+        run: |
+          set -eu
+          gh release create "$TAG" "$ARCHIVE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --notes "Built from the source in this repository (OpenJDK, GPLv2 with the Classpath exception). SHA-256 of $NAME: $HASH"
+
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$NAME"
+          echo "download url: $URL"
+          {
+            echo
+            echo "### Release created"
+            echo "- url: $URL"
+            echo "- sha256: \`$HASH\`"
+          } >> "$GITHUB_STEP_SUMMARY"
