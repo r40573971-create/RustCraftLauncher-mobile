@@ -1,20 +1,22 @@
 
 package dev.rustcraft.launcher
 
-/**
- * Runtime catalog for Vortex Launcher.
- *
- * This catalog describes runtime requirements and package metadata.
- * It intentionally contains no unverified download URLs.
- */
 object RuntimeCatalog {
 
     const val PLATFORM = "android-arm64"
     const val ARCHITECTURE = "aarch64"
     const val ABI = "arm64-v8a"
 
+    private const val JAVA8_URL =
+        "https://github.com/r40573971-create/angelauramc-openjdk-build/releases/download/jre8-android-arm64/jdk8-android-arm64-20261203-release.tar.xz"
+
+    private const val JAVA8_SHA256 =
+        "fa1c553658dcac5f80addd508de266836c770e84262c978732c050e457bb88d7"
+
     enum class ArchiveType {
-        ZIP
+        ZIP,
+        TAR_XZ,
+        TAR_GZ
     }
 
     enum class RuntimeStatus {
@@ -33,48 +35,66 @@ object RuntimeCatalog {
         val status: RuntimeStatus
     )
 
-    private val supportedMajors = listOf(8, 16, 17, 21)
-
-    /**
-     * Placeholder catalog entries.
-     * Packages become READY only after a verified source and checksum
-     * have been supplied.
-     */
-    private val packages = supportedMajors.associateWith { major ->
-        RuntimePackage(
-            javaMajor = major,
+    private val packages = mapOf(
+        8 to RuntimePackage(
+            javaMajor = 8,
             platform = PLATFORM,
             architecture = ARCHITECTURE,
-            archiveType = ArchiveType.ZIP,
-            downloadUrl = null,
-            sha256 = null,
-            fileName = null,
-            status = RuntimeStatus.NOT_CONFIGURED
-        )
-    }
+            archiveType = ArchiveType.TAR_XZ,
+            downloadUrl = JAVA8_URL,
+            sha256 = JAVA8_SHA256,
+            fileName = "jdk8-android-arm64-20261203-release.tar.xz",
+            status = RuntimeStatus.READY
+        ),
+        16 to placeholder(16),
+        17 to placeholder(17),
+        21 to placeholder(21)
+    )
 
-    fun supportedJavaVersions(): List<Int> = supportedMajors.toList()
+    private fun placeholder(major: Int) = RuntimePackage(
+        javaMajor = major,
+        platform = PLATFORM,
+        architecture = ARCHITECTURE,
+        archiveType = ArchiveType.ZIP,
+        downloadUrl = null,
+        sha256 = null,
+        fileName = null,
+        status = RuntimeStatus.NOT_CONFIGURED
+    )
 
-    fun getPackage(javaMajor: Int): RuntimePackage {
-        return packages[javaMajor]
+    fun supportedJavaVersions(): List<Int> =
+        packages.keys.sorted()
+
+    fun getPackage(javaMajor: Int): RuntimePackage =
+        packages[javaMajor]
             ?: throw IllegalArgumentException(
                 "Unsupported Java version: $javaMajor"
             )
-    }
 
     fun isConfigured(javaMajor: Int): Boolean {
-        val runtime = getPackage(javaMajor)
-
-        return runtime.status == RuntimeStatus.READY &&
-            isValidPackageMetadata(runtime)
+        val pkg = getPackage(javaMajor)
+        return pkg.status == RuntimeStatus.READY &&
+            isValidPackageMetadata(pkg)
     }
 
-    /**
-     * Determines the Java version required by Minecraft.
-     */
+    fun getReadyPackage(javaMajor: Int): RuntimePackage {
+        val pkg = getPackage(javaMajor)
+
+        require(pkg.status == RuntimeStatus.READY) {
+            "Runtime Java $javaMajor is not configured"
+        }
+
+        require(isValidPackageMetadata(pkg)) {
+            "Runtime metadata is invalid"
+        }
+
+        return pkg
+    }
+
     fun requiredJavaMajor(minecraftVersion: String): Int {
-        val match = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?.*$""")
-            .matchEntire(minecraftVersion.trim())
+        val match = Regex(
+            """^(\d+)\.(\d+)(?:\.(\d+))?.*$"""
+        ).matchEntire(minecraftVersion.trim())
             ?: throw IllegalArgumentException(
                 "Invalid Minecraft version: $minecraftVersion"
             )
@@ -96,33 +116,17 @@ object RuntimeCatalog {
         }
     }
 
-    /**
-     * Returns package metadata only when all required fields are valid.
-     */
-    fun getReadyPackage(javaMajor: Int): RuntimePackage {
-        val runtime = getPackage(javaMajor)
-
-        require(runtime.status == RuntimeStatus.READY) {
-            "Runtime Java $javaMajor is not configured yet"
-        }
-
-        require(isValidPackageMetadata(runtime)) {
-            "Runtime metadata is invalid"
-        }
-
-        return runtime
-    }
-
-    private fun isValidPackageMetadata(runtime: RuntimePackage): Boolean {
-        val url = runtime.downloadUrl ?: return false
-        val hash = runtime.sha256 ?: return false
-        val name = runtime.fileName ?: return false
+    private fun isValidPackageMetadata(
+        pkg: RuntimePackage
+    ): Boolean {
+        val url = pkg.downloadUrl ?: return false
+        val hash = pkg.sha256 ?: return false
+        val name = pkg.fileName ?: return false
 
         return url.startsWith("https://") &&
             hash.matches(Regex("[a-fA-F0-9]{64}")) &&
             name.matches(Regex("[A-Za-z0-9._-]+")) &&
-            runtime.platform == PLATFORM &&
-            runtime.architecture == ARCHITECTURE &&
-            runtime.archiveType == ArchiveType.ZIP
+            pkg.platform == PLATFORM &&
+            pkg.architecture == ARCHITECTURE
     }
 }
