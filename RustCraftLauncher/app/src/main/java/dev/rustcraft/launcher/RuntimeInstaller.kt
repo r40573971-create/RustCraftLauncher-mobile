@@ -1,16 +1,31 @@
+
 package dev.rustcraft.launcher
 
 import java.io.File
 
 /**
- * Downloads, extracts, validates and installs a runtime.
- * Call install() on a background thread (Dispatchers.IO).
+ * Downloads, verifies, extracts and installs a Java runtime.
+ * Must be called from Dispatchers.IO.
  */
 class RuntimeInstaller(
     private val runtimeManager: RuntimeManager,
-    private val runtimeDownloader: RuntimeDownloader,
-    private val archiveExtractor: RuntimeArchiveExtractor
+    private val runtimeDownloader: RuntimeDownloader
 ) {
+
+    fun install(
+        javaMajor: Int,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): File {
+        val pkg = RuntimeCatalog.getReadyPackage(javaMajor)
+
+        return install(
+            javaMajor = javaMajor,
+            downloadUrl = requireNotNull(pkg.downloadUrl),
+            sha256 = requireNotNull(pkg.sha256),
+            archiveName = requireNotNull(pkg.fileName),
+            onProgress = onProgress
+        )
+    }
 
     fun install(
         javaMajor: Int,
@@ -22,19 +37,29 @@ class RuntimeInstaller(
 
         require(javaMajor in setOf(8, 16, 17, 21))
         require(downloadUrl.startsWith("https://"))
+        require(sha256.matches(Regex("[a-fA-F0-9]{64}")))
         require(archiveName.matches(Regex("[A-Za-z0-9._-]+")))
 
-        val runtimeRoot = runtimeManager.prepareRuntimeDirectory(javaMajor)
-        val parent = runtimeRoot.parentFile
-            ?: error("Runtime parent directory unavailable")
+        val runtimeRoot =
+            runtimeManager.prepareRuntimeDirectory(javaMajor)
 
-        val stagingRoot = File(parent, "staging-$javaMajor")
-        val extractedRoot = File(stagingRoot, "extracted")
-        val backup = File(parent, "backup-$javaMajor")
+        val parent = requireNotNull(runtimeRoot.parentFile) {
+            "Runtime parent directory unavailable"
+        }
+
+        val stagingRoot =
+            File(parent, "staging-$javaMajor")
+        val extractedRoot =
+            File(stagingRoot, "extracted")
+        val backup =
+            File(parent, "backup-$javaMajor")
 
         try {
             stagingRoot.deleteRecursively()
-            stagingRoot.mkdirs()
+
+            check(stagingRoot.mkdirs()) {
+                "Could not create staging directory"
+            }
 
             val download = runtimeDownloader.download(
                 url = downloadUrl,
@@ -43,7 +68,7 @@ class RuntimeInstaller(
                 onProgress = onProgress
             )
 
-            archiveExtractor.extractArchive(
+            RuntimeArchiveExtractor.extractArchive(
                 archive = download.file,
                 destination = extractedRoot
             )
@@ -53,13 +78,11 @@ class RuntimeInstaller(
 
             validateRuntime(candidate)
 
-            if (backup.exists()) {
-                backup.deleteRecursively()
-            }
+            backup.deleteRecursively()
 
             if (runtimeRoot.exists()) {
-                if (!runtimeRoot.renameTo(backup)) {
-                    error("Could not backup previous runtime")
+                check(runtimeRoot.renameTo(backup)) {
+                    "Could not backup previous runtime"
                 }
             }
 
@@ -69,6 +92,8 @@ class RuntimeInstaller(
                 }
                 error("Could not finalize runtime installation")
             }
+
+            File(runtimeRoot, ".installed").writeText(sha256)
 
             backup.deleteRecursively()
 
@@ -85,7 +110,9 @@ class RuntimeInstaller(
     }
 
     private fun findRuntimeRoot(directory: File): File? {
-        if (hasJavaExecutable(directory)) return directory
+        if (hasJavaExecutable(directory)) {
+            return directory
+        }
 
         val children = directory.listFiles()
             ?.filter { it.isDirectory }
@@ -100,17 +127,18 @@ class RuntimeInstaller(
     }
 
     private fun hasJavaExecutable(directory: File): Boolean {
-        return File(directory, "bin/java").exists() ||
-            File(directory, "bin/java.exe").exists()
+        return File(directory, "bin/java").isFile
     }
 
     private fun validateRuntime(directory: File) {
-        require(directory.isDirectory) {
-            "Runtime directory is invalid"
+        val java = File(directory, "bin/java")
+
+        require(directory.isDirectory && java.isFile) {
+            "Java executable not found"
         }
 
-        require(hasJavaExecutable(directory)) {
-            "Java executable not found"
+        check(java.setExecutable(true, false) || java.canExecute()) {
+            "Could not mark Java executable"
         }
     }
 }
